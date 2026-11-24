@@ -33,6 +33,9 @@ final class SizeTracker {
 
     private final MemoizationList<Double> lengths;
 
+    /** The function {@link #lengths} maps each cell with: its preferred length at the current breadth. */
+    private final Val<Function<Cell<?, ?>, Double>> lengthFn;
+
     /** Stores either null or the average length of the cells' nodes currently displayed in the viewport */
     private final Val<Double> averageLengthEstimate;
 
@@ -64,8 +67,7 @@ final class SizeTracker {
                 viewportBounds,
                 (a, b) -> Math.max(a, orientation.breadth(b)));
 
-        Val<Function<Cell<?, ?>, Double>> lengthFn;
-        lengthFn = (orientation instanceof HorizontalHelper ? breadthForCells : avoidFalseInvalidations(breadthForCells))
+        this.lengthFn = (orientation instanceof HorizontalHelper ? breadthForCells : avoidFalseInvalidations(breadthForCells))
                 .map(breadth -> cell -> orientation.prefLength(cell, breadth));
 
         this.lengths = cells.mapDynamic(lengthFn).memoize();
@@ -187,9 +189,35 @@ final class SizeTracker {
         return breadthForCells.getValue();
     }
 
+    /**
+     * Drops the memoized size of the cell at {@code itemIndex}, so the next layout measures it again.
+     *
+     * <p>Editora fork: the cell is measured again here, and its memoized breadth and length are kept when neither
+     * changed. A cell whose layout is dirty usually keeps its size (a restyled span, a moved caret, a repainted
+     * selection), and forgetting it is not cheap: every forget and the re-measurement that follows splices the
+     * sparse size lists and their finger-tree reductions (the sum and maximum of the known sizes), and invalidates
+     * the average length, whose recomputation forces the length of every displayed cell again. With a whole
+     * viewport of dirty cells on every keystroke that was most of what the FX thread allocated while typing.
+     */
     public void forgetSizeOf(int itemIndex) {
+        if (sizeUnchanged(itemIndex)) {
+            return;
+        }
         breadths.forget(itemIndex, itemIndex + 1);
         lengths.forget(itemIndex, itemIndex + 1);
+    }
+
+    /** True when the cell at {@code itemIndex} has memoized sizes and measuring it again gives the same ones. */
+    private boolean sizeUnchanged(int itemIndex) {
+        if (!cells.isMemoized(itemIndex) || !breadths.isMemoized(itemIndex) || !lengths.isMemoized(itemIndex)) {
+            return false;
+        }
+        Cell<?, ?> cell = cells.get(itemIndex);
+        // A changed minimum breadth can change the breadth every cell is laid out at, and with it every length.
+        if (Double.compare(breadths.get(itemIndex), orientation.minBreadth(cell)) != 0) {
+            return false;
+        }
+        return Double.compare(lengths.get(itemIndex), lengthFn.getValue().apply(cell)) == 0;
     }
 
     public double lengthFor(int itemIndex) {
